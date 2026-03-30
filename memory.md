@@ -173,6 +173,21 @@ All routes live under `src/app/(dashboard)/` with **`DashboardShell`** + **`Plat
 
 ---
 
+## 9.1 Recent implementation updates
+
+- **Upload & Ingestion (real submit path):** `src/components/upload-ingestion/upload-ingestion-view.tsx` now sends real PDF payload bytes as `pdf_base64` (awaited before POST), alongside existing metadata for `type: "pdf"`. Text and URL flows remain intact.
+- **Ingestion status panel copy cleanup:** `src/components/upload-ingestion/ingestion-status-panel.tsx` no longer presents mock/session wording for queue source messaging on the live upload screen path.
+- **Query confidence gate (backend):**
+  - `backend/src/routes/query.routes.ts` adds similarity gating constants and logic.
+  - If top similarity `< 0.72`, API refuses with low-confidence structured response and skips LLM generation.
+  - If top similarity is `>= 0.72` and `< 0.80`, response answer appends a moderate-relevance disclaimer.
+  - Query audit logging now includes top similarity and refusal status.
+- **Retrieval summary enrichment:** `backend/src/types/retrieval.ts` and `backend/src/services/retrieval.service.ts` now expose `top_similarity` in retrieval summary for downstream gating/logging.
+- **AI Console real citation rendering path:** `src/context/platform-data-context.tsx` now maps real backend citation fields (`source`, `chapter`, `page`) into display text, carries `confidence`/`refused`, and removes fabricated answer/citation fallback mapping.
+- **AI Console rendering behavior:** `src/components/ai-knowledge/ai-knowledge-console-view.tsx` renders refused answers as muted warning style, hides citation block when refused, and shows a disclaimer when confidence is `"moderate"`.
+
+---
+
 ## 10. Quick checklist for new contributors
 
 1. **Frontend:** `npm install` → `npm run dev` → http://localhost:3000
@@ -182,4 +197,4 @@ All routes live under `src/app/(dashboard)/` with **`DashboardShell`** + **`Plat
 
 ---
 
-*Last updated: 2026-03-27 — documented `backend/` layout, Phase 3 API table, ingestion/retrieval limitations, dual-server dev notes.*
+*Last updated: 2026-03-30 — added real PDF submit wiring (`pdf_base64`), backend similarity confidence gate, and AI Console citation mapping/rendering updates.*
