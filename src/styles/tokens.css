@@ -1,0 +1,166 @@
+/* ── DEFAULT: Obsidian Command (deep navy, gold, teal) ── */
+:root {
+  --bg-page:    #05080F;
+  --bg-surface: #0A0F1E;
+  --bg-raised:  #111828;
+  --bg-overlay: #1A2238;
+  --t1: #E2E6F0;
+  --t2: #7A8299;
+  --t3: #3E4560;
+  --b1: rgba(255,255,255,0.05);
+  --b2: rgba(255,255,255,0.10);
+  --b3: rgba(255,255,255,0.16);
+  --accent:  #D4AA5A;
+  --accent2: #F0CC7A;
+  --live:    #2DD4BF;
+  --alert:   #F87171;
+  --warn:    #FBBF24;
+  --fn: 'Syne', sans-serif;
+  --mo: 'JetBrains Mono', monospace;
+
+  /* existing app sizing tokens */
+  --fs-xs:   10px;
+  --fs-sm:   12px;
+  --fs-base: 14px;
+  --fs-md:   16px;
+  --fs-lg:   20px;
+  --fs-xl:   26px;
+  --fs-2xl:  32px;
+  --r-sm: 4px;
+  --r-md: 8px;
+  --r-lg: 14px;
+
+  /* compatibility aliases */
+  --ink: var(--bg-page);
+  --ink2: var(--bg-surface);
+  --ink3: var(--bg-raised);
+  --ink4: var(--bg-overlay);
+  --gold: var(--accent);
+  --gold2: var(--accent2);
+  --teal: var(--live);
+  --accent-gold: var(--accent);
+  --accent-gold2: var(--accent2);
+  --accent-teal: var(--live);
+  --status-alert: var(--alert);
+  --status-warn: var(--warn);
+  --status-ok: var(--live);
+  --text-primary: var(--t1);
+  --text-secondary: var(--t2);
+  --text-tertiary: var(--t3);
+  --border-default: var(--b1);
+  --border-hover: var(--b2);
+  --border-strong: var(--b3);
+}
+
+/* ── THEME 1: Arctic Clinical (pure white, ice blue, slate) ── */
+html[data-theme="arctic"] {
+  --bg-page:    #F0F4F8;
+  --bg-surface: #FFFFFF;
+  --bg-raised:  #E8EEF5;
+  --bg-overlay: #D8E3EE;
+  --t1: #0D1B2A;
+  --t2: #4A6078;
+  --t3: #8A9BB0;
+  --b1: rgba(0,0,0,0.06);
+  --b2: rgba(0,0,0,0.11);
+  --b3: rgba(0,0,0,0.18);
+  --accent:  #1565C0;
+  --accent2: #1976D2;
+  --live:    #00897B;
+  --alert:   #C62828;
+  --warn:    #E65100;
+  --fn: 'Syne', sans-serif;
+  --mo: 'JetBrains Mono', monospace;
+}
+
+/* ── THEME 2: Forest Protocol (deep green, emerald, cream) ── */
+html[data-theme="forest"] {
+  --bg-page:    #050F08;
+  --bg-surface: #091510;
+  --bg-raised:  #0F1E14;
+  --bg-overlay: #162818;
+  --t1: #E0EDE4;
+  --t2: #7A9E82;
+  --t3: #3A5C40;
+  --b1: rgba(255,255,255,0.05);
+  --b2: rgba(255,255,255,0.09);
+  --b3: rgba(255,255,255,0.14);
+  --accent:  #4CAF50;
+  --accent2: #81C784;
+  --live:    #80CBC4;
+  --alert:   #EF9A9A;
+  --warn:    #FFE082;
+  --fn: 'Syne', sans-serif;
+  --mo: 'JetBrains Mono', monospace;
+}
+
+/* ── THEME 3: Crimson Lab (deep red/maroon, cream, amber) ── */
+html[data-theme="crimson"] {
+  --bg-page:    #0D0508;
+  --bg-surface: #180A0E;
+  --bg-raised:  #220E14;
+  --bg-overlay: #2D121A;
+  --t1: #F5EAE8;
+  --t2: #A07878;
+  --t3: #5A3838;
+  --b1: rgba(255,255,255,0.05);
+  --b2: rgba(255,255,255,0.09);
+  --b3: rgba(255,255,255,0.14);
+  --accent:  #E57373;
+  --accent2: #FFAB91;
+  --live:    #80CBC4;
+  --alert:   #FF8A65;
+  --warn:    #FFE082;
+  --fn: 'Syne', sans-serif;
+  --mo: 'JetBrains Mono', monospace;
+}
+
+/* ── THEME 4: Violet Depth (deep purple, lavender, gold) ── */
+html[data-theme="violet"] {
+  --bg-page:    #08050F;
+  --bg-surface: #100A1E;
+  --bg-raised:  #180F2C;
+  --bg-overlay: #21143A;
+  --t1: #EDE8F5;
+  --t2: #8A7AAA;
+  --t3: #4A3A6A;
+  --b1: rgba(255,255,255,0.05);
+  --b2: rgba(255,255,255,0.09);
+  --b3: rgba(255,255,255,0.14);
+  --accent:  #B39DDB;
+  --accent2: #D1C4E9;
+  --live:    #80DEEA;
+  --alert:   #F48FB1;
+  --warn:    #FFE082;
+  --fn: 'Syne', sans-serif;
+  --mo: 'JetBrains Mono', monospace;
+}
+
+/* map semantic tailwind vars to token palette with higher specificity than :root */
+html:not([data-theme]),
+html[data-theme="arctic"],
+html[data-theme="forest"],
+html[data-theme="crimson"],
+html[data-theme="violet"] {
+  --background: var(--bg-page);
+  --foreground: var(--t1);
+  --card: var(--bg-surface);
+  --card-foreground: var(--t1);
+  --popover: var(--bg-surface);
+  --popover-foreground: var(--t1);
+  --primary: var(--accent);
+  --primary-foreground: var(--bg-page);
+  --secondary: var(--bg-raised);
+  --secondary-foreground: var(--t1);
+  --muted: var(--bg-raised);
+  --muted-foreground: var(--t2);
+  --accent-foreground: var(--bg-page);
+  --destructive: var(--alert);
+  --destructive-foreground: var(--t1);
+  --border: var(--b1);
+  --input: var(--b2);
+  --ring: var(--accent2);
+  --deck-gold: var(--accent);
+  --deck-cyan: var(--live);
+  --deck-glass: rgba(255,255,255,0.05);
+}

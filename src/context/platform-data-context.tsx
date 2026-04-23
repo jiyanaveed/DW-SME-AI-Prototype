@@ -17,6 +17,7 @@ import {
   buildQueryLogFromRun,
   type GovernedQueryInput,
 } from "@/lib/governed-query";
+import { stripModerateRelevanceNote } from "@/lib/assistant-answer-format";
 import { listEligibleSources } from "@/lib/governance-retrieval";
 import type { IngestionSubmissionPayload } from "@/lib/map-ingestion-submission";
 import { buildJobFromSubmission, buildSourceFromSubmission, newClientId } from "@/lib/map-ingestion-submission";
@@ -38,36 +39,102 @@ type PlatformDataContextValue = {
 
 const PlatformDataContext = createContext<PlatformDataContextValue | null>(null);
 
-const QUERY_API_URL = "http://localhost:3001/query";
+const QUERY_API_URL = process.env.NEXT_PUBLIC_QUERY_API_URL?.trim() || "/query";
 
-/** Maps POST /query JSON to MockAiConsoleOutput until the console UI is refactored. */
+function mapAuthorityToTier(authority: string): SourceCategory {
+  const a = authority.toLowerCase();
+  if (a.includes("highest") || a.includes("high")) return "Guideline";
+  if (a.includes("fact") || a.includes("medium")) return "Fact";
+  if (a.includes("internal")) return "Internal DW-SME";
+  if (a.includes("behav")) return "Behaviour";
+  return "Guideline";
+}
+
+function formatPageLabel(
+  pageNumber: number | null,
+  pageStart: number | null,
+  pageEnd: number | null
+): string | undefined {
+  if (pageNumber != null) return `p. ${pageNumber}`;
+  if (pageStart != null) return pageEnd != null ? `pp. ${pageStart}–${pageEnd}` : `p. ${pageStart}`;
+  return undefined;
+}
+
+/** Maps POST /query JSON to MockAiConsoleOutput for the AI Clinical Assistant UI. */
 function mapBackendQueryToMockOutput(data: Record<string, unknown>): MockAiConsoleOutput {
   const answer = typeof data.answer === "string" ? data.answer : "";
-  const confidence = typeof data.confidence === "string" ? data.confidence : undefined;
   const refused = data.refused === true;
+  const { moderateWarning } = stripModerateRelevanceNote(answer);
+  const confidence =
+    typeof data.confidence === "string"
+      ? data.confidence
+      : !refused && moderateWarning
+        ? "moderate"
+        : undefined;
 
-  const citationsRaw = Array.isArray(data.citations) ? data.citations : [];
-  const citations = citationsRaw.flatMap((entry, index) => {
-    const row = entry as Record<string, unknown>;
-    const source = typeof row.source === "string" ? row.source.trim() : "";
-    const chapter = typeof row.chapter === "string" ? row.chapter.trim() : "";
-    const pageRaw = row.page;
-    const page =
-      typeof pageRaw === "string" && pageRaw.trim()
-        ? pageRaw.trim()
-        : typeof pageRaw === "number"
-          ? String(pageRaw)
-          : "";
-    if (!source || !chapter || !page) {
-      return [];
-    }
+  const asRecord = (v: unknown): Record<string, unknown> =>
+    v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const asNumber = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const asString = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+  const citationMetaRaw = Array.isArray(data.citation_metadata) ? data.citation_metadata : [];
+  const backendCitationsRaw = Array.isArray(data.citations) ? data.citations : [];
+  const citationsFromMetadata = citationMetaRaw.flatMap((entry, index) => {
+    const row = asRecord(entry);
+    const sourceName = asString(row.source_name);
+    const authority = asString(row.authority_level);
+    const metadata = asRecord(row.metadata);
+    const sectionTitle = asString(row.section_title) || asString(metadata.section_title) || asString(metadata.section_heading);
+    const pageNumber = asNumber(row.page_number) ?? asNumber(metadata.page_number);
+    const pageStart = asNumber(row.page_start) ?? asNumber(metadata.page_start);
+    const pageEnd = asNumber(row.page_end) ?? asNumber(metadata.page_end);
+    const pageLabel = formatPageLabel(pageNumber, pageStart, pageEnd);
+    const tier = authority ? mapAuthorityToTier(authority) : "Guideline";
+    if (!sourceName) return [];
+    const text = sectionTitle
+      ? `${sectionTitle}${pageLabel ? ` · ${pageLabel}` : ""}`
+      : [sourceName, pageLabel].filter(Boolean).join(" · ");
     return [{
       id: `c-${index + 1}`,
-      text: `Source: ${source} — ${chapter}, p.${page}`,
-      /** Backend has no tier yet; placeholder until API sends authority/tier per citation. */
-      tier: "Guideline" as SourceCategory,
+      text,
+      tier,
+      sourceName,
+      authorityLevel: authority || undefined,
+      pageLabel,
+      sectionTitle: sectionTitle || undefined,
     }];
   });
+  const citations =
+    citationsFromMetadata.length > 0
+      ? citationsFromMetadata
+      : backendCitationsRaw.flatMap((entry, index) => {
+          const row = asRecord(entry);
+          const sourceId = asString(row.source_id);
+          const documentId = asString(row.document_id);
+          const chunkId = asString(row.chunk_id);
+          if (!sourceId) return [];
+          return [{
+            id: `c-${index + 1}`,
+            text: `Retrieved passage · ${sourceId}${documentId ? ` · document ${documentId}` : ""}${chunkId ? ` · passage ${chunkId}` : ""}`,
+            tier: "Internal DW-SME" as SourceCategory,
+            sourceName: sourceId,
+          }];
+        });
+  const matchedSources = citationMetaRaw.flatMap((entry) => {
+    const row = asRecord(entry);
+    const sourceName = asString(row.source_name);
+    const authority = asString(row.authority_level);
+    if (!sourceName) return [];
+    return [{
+      name: sourceName,
+      category: "governed",
+      version: authority || "—",
+      retrievalPriority: 0,
+    }];
+  });
+  const uniqueMatchedSources = matchedSources.filter(
+    (s, idx, arr) => arr.findIndex((x) => x.name === s.name && x.version === s.version) === idx
+  );
 
   const guideline_updates = Array.isArray(data.guideline_updates)
     ? data.guideline_updates.filter((x): x is string => typeof x === "string")
@@ -79,13 +146,26 @@ function mapBackendQueryToMockOutput(data: Record<string, unknown>): MockAiConso
 
   const rs = data.retrieval_summary;
   let filtersApplied = "";
+  let policyModeSummary = "";
+  let metadataFilterDetails = "";
   if (rs && typeof rs === "object" && !Array.isArray(rs)) {
     const o = rs as Record<string, unknown>;
     const parts: string[] = [];
     if (typeof o.retrieved_count === "number") parts.push(`retrieved: ${o.retrieved_count}`);
     if (typeof o.used_count === "number") parts.push(`used: ${o.used_count}`);
     if (typeof o.mode === "string") parts.push(`mode: ${o.mode}`);
+    if (Array.isArray(o.metadata_filters_applied) && o.metadata_filters_applied.length > 0) {
+      const labels = o.metadata_filters_applied.filter((x): x is string => typeof x === "string");
+      if (labels.length > 0) {
+        parts.push(`metadata_filters: ${labels.join(", ")}`);
+        metadataFilterDetails = `Optional filters narrowed results via: ${labels.join(", ")}`;
+      }
+    }
+    if (o.metadata_widened === true) {
+      parts.push("metadata widened");
+    }
     filtersApplied = parts.join(" · ");
+    policyModeSummary = metadataFilterDetails || "No optional filters narrowed retrieval.";
   }
 
   const recentGuidelineUpdate =
@@ -113,10 +193,10 @@ function mapBackendQueryToMockOutput(data: Record<string, unknown>): MockAiConso
     retrievalSummary: {
       activeSourceCategories: [],
       inactiveSourceCategories: [],
-      appliedAuthorityLogic: "Vector RAG",
-      filtersApplied,
-      policyModeSummary: "",
-      eligibleSourcesSample: [],
+      appliedAuthorityLogic: "Evidence ranked from approved sources in the knowledge base.",
+      filtersApplied: filtersApplied || "searching all eligible sources",
+      policyModeSummary,
+      eligibleSourcesSample: uniqueMatchedSources,
     },
   };
 }
@@ -217,6 +297,24 @@ export function PlatformDataProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const runGovernedQuery = useCallback(async (input: GovernedQueryInput): Promise<MockAiConsoleOutput> => {
+    const metadata_filters: Record<string, unknown> = {};
+    if (input.sourceType) metadata_filters.source_type = input.sourceType;
+    if (input.authorityTier) metadata_filters.authority_level = input.authorityTier;
+    const tagsAny = [
+      input.specialty?.trim(),
+      input.examProgram?.trim(),
+      input.course?.trim(),
+      input.module?.trim(),
+      input.topic?.trim(),
+    ].filter((x): x is string => Boolean(x));
+    if (tagsAny.length > 0) metadata_filters.tags_any = tagsAny;
+
+    const categoryFromToggles = input.guidelineOnly
+      ? "Guideline Source"
+      : input.textbookOnly
+        ? "Fact Source (Textbook)"
+        : input.sourceCategory?.trim() || undefined;
+
     const response = await fetch(QUERY_API_URL, {
       method: "POST",
       headers: {
@@ -224,7 +322,9 @@ export function PlatformDataProvider({ children }: { children: ReactNode }) {
       },
       body: JSON.stringify({
         query_text: input.question,
-        category: input.topic || undefined,
+        category: categoryFromToggles,
+        metadata_filters: Object.keys(metadata_filters).length > 0 ? metadata_filters : undefined,
+        strict_metadata: false,
       }),
     });
 
@@ -253,8 +353,8 @@ export function PlatformDataProvider({ children }: { children: ReactNode }) {
       {
         id: newClientId("a"),
         timeLabel: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
-        title: "Governed RAG query completed",
-        detail: `${preview} · ${log.detail.citationCount} citations · governance: ${governance.retrievalPolicy.minTierForClinicalAnswers} floor`,
+        title: "Assistant answer ready",
+        detail: `${preview} · ${log.detail.citationCount} source reference${log.detail.citationCount === 1 ? "" : "s"} · tier floor ${governance.retrievalPolicy.minTierForClinicalAnswers}`,
         type: "query",
       },
       ...prev,

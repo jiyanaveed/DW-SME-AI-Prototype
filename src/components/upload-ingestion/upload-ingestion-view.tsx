@@ -17,12 +17,14 @@ import {
   sourceCategoryOptions,
   specialtyOptions,
   topicTagOptions,
-} from "@/data/mocks/upload-ingestion";
+} from "@/config/upload-ingestion-form-options";
 import {
   fetchIngestionJobs,
   isValidGovernedUrl,
+  submitPdfIngestion,
   submitIngestion,
   type IngestionApiFailure,
+  type IngestionSubmitSuccess,
 } from "@/lib/ingestion-api";
 import type { IngestionJobDisplay } from "@/lib/ingestion-job-display";
 import { moduleCardClass, moduleCardHeaderBorderClass, moduleSelectFieldClass } from "@/lib/module-ui";
@@ -47,26 +49,20 @@ function isIngestionApiFailure(e: unknown): e is IngestionApiFailure {
 
 type IngestionFormType = "pdf" | "url" | "text";
 
-async function fileToBase64(file: File): Promise<string> {
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const comma = result.indexOf(",");
-      const base64 = comma >= 0 ? result.slice(comma + 1) : result;
-      if (!base64) {
-        reject(new Error("Failed to read PDF as base64"));
-        return;
-      }
-      resolve(base64);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("Failed to read PDF file"));
-    reader.readAsDataURL(file);
-  });
-}
-
 function getCategoryLabel(categoryValue: string): string {
   return sourceCategoryOptions.find((o) => o.value === categoryValue)?.label ?? categoryValue;
+}
+
+const DEFAULT_CATEGORY = sourceCategoryOptions[0]?.value ?? "fact_textbook";
+const DEFAULT_PRIORITY =
+  priorityLevelOptions[2]?.value ?? priorityLevelOptions[0]?.value ?? "3";
+
+function upsertLatestJob(
+  previous: IngestionJobDisplay[],
+  latest: IngestionJobDisplay
+): IngestionJobDisplay[] {
+  const withoutLatest = previous.filter((job) => job.id !== latest.id);
+  return [latest, ...withoutLatest];
 }
 
 export function UploadIngestionView() {
@@ -79,9 +75,9 @@ export function UploadIngestionView() {
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const [sourceName, setSourceName] = useState("");
-  const [category, setCategory] = useState<string>(sourceCategoryOptions[0].value);
+  const [category, setCategory] = useState<string>(DEFAULT_CATEGORY);
   const [authority, setAuthority] = useState<(typeof authorityLevelOptions)[number]>("High");
-  const [priority, setPriority] = useState<string>(priorityLevelOptions[2].value);
+  const [priority, setPriority] = useState<string>(DEFAULT_PRIORITY);
   const [version, setVersion] = useState("");
   const [pubDate, setPubDate] = useState("");
   const [active, setActive] = useState(true);
@@ -174,60 +170,57 @@ export function UploadIngestionView() {
       return;
     }
 
-    let body: Record<string, unknown>;
-
-    if (ingestionType === "text") {
-      body = {
-        type: "text",
-        name,
-        category: categoryLabel,
-        authority_level: authority,
-        priority: priorityNum,
-        text: ingestionTextBody,
-      };
-    } else if (ingestionType === "url") {
-      const url = sourceUrl.trim();
-      if (!isValidGovernedUrl(url)) {
-        setSubmitError("Enter a valid http(s) URL (matches backend rules).");
-        return;
-      }
-      body = {
-        type: "url",
-        name,
-        category: categoryLabel,
-        authority_level: authority,
-        priority: priorityNum,
-        url,
-      };
-    } else {
-      if (!pdfFile) {
-        setSubmitError("Choose a PDF file.");
-        return;
-      }
-      const lower = pdfFile.name.toLowerCase();
-      if (!lower.endsWith(".pdf") && pdfFile.type !== "application/pdf") {
-        setSubmitError("File must be a PDF (name ends with .pdf or MIME application/pdf).");
-        return;
-      }
-      const pdfBase64 = await fileToBase64(pdfFile);
-      body = {
-        type: "pdf",
-        name,
-        category: categoryLabel,
-        authority_level: authority,
-        priority: priorityNum,
-        file_name: pdfFile.name,
-        mime_type: "application/pdf",
-        byte_length: pdfFile.size,
-        pdf_base64: pdfBase64,
-      };
-      const ref = pdfStorageRef.trim();
-      if (ref) body.storage_ref = ref;
-    }
-
     setSubmitLoading(true);
     try {
-      const result = await submitIngestion(body);
+      let result: IngestionSubmitSuccess;
+
+      if (ingestionType === "text") {
+        result = await submitIngestion({
+          type: "text",
+          name,
+          category: categoryLabel,
+          authority_level: authority,
+          priority: priorityNum,
+          text: ingestionTextBody,
+        });
+      } else if (ingestionType === "url") {
+        const url = sourceUrl.trim();
+        if (!isValidGovernedUrl(url)) {
+          setSubmitError("Enter a valid http(s) URL (matches backend rules).");
+          return;
+        }
+        result = await submitIngestion({
+          type: "url",
+          name,
+          category: categoryLabel,
+          authority_level: authority,
+          priority: priorityNum,
+          url,
+        });
+      } else {
+        if (!pdfFile) {
+          setSubmitError("Choose a PDF file.");
+          return;
+        }
+        const lower = pdfFile.name.toLowerCase();
+        if (!lower.endsWith(".pdf") && pdfFile.type !== "application/pdf") {
+          setSubmitError("File must be a PDF (name ends with .pdf or MIME application/pdf).");
+          return;
+        }
+        const ref = pdfStorageRef.trim();
+        const fd = new FormData();
+        fd.append("type", "pdf");
+        fd.append("name", name);
+        fd.append("category", categoryLabel);
+        fd.append("authority_level", authority);
+        fd.append("priority", String(priorityNum));
+        fd.append("file_name", pdfFile.name);
+        fd.append("mime_type", "application/pdf");
+        fd.append("byte_length", String(pdfFile.size));
+        fd.append("pdf_file", pdfFile, pdfFile.name);
+        if (ref) fd.append("storage_ref", ref);
+        result = await submitPdfIngestion(fd);
+      }
       const extra =
         result.ingestionType === "text"
           ? `${result.chunkCount} chunk(s) indexed.`
@@ -235,13 +228,16 @@ export function UploadIngestionView() {
             ? `Type: ${result.ingestionType}.`
             : "";
       setSubmitNotice(`Ingestion completed. ${extra}`.trim());
+      setLiveJobs((previous) => upsertLatestJob(previous, result.job));
       await refreshJobs();
     } catch (e) {
       if (isIngestionApiFailure(e)) {
+        const suffix = e.code ? ` [${e.code}]` : "";
+        const kind = e.ingestion_type ? ` (${e.ingestion_type})` : "";
         if (e.status === 400) {
-          setSubmitError(e.message);
+          setSubmitError(`${e.message}${kind}${suffix}`);
         } else {
-          setSubmitError(e.message || `Request failed (${e.status})`);
+          setSubmitError(`${e.message || `Request failed (${e.status})`}${kind}${suffix}`);
         }
       } else {
         setSubmitError(e instanceof Error ? e.message : "Network or unexpected error");
@@ -349,7 +345,7 @@ export function UploadIngestionView() {
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="ui-version" className={labelClass}>
-                  Version / edition <span className="font-normal text-muted-foreground/80">(UI only)</span>
+                  Version / edition <span className="font-normal text-muted-foreground/80">(not persisted)</span>
                 </label>
                 <Input
                   id="ui-version"
@@ -363,7 +359,7 @@ export function UploadIngestionView() {
             <div className="grid gap-4 sm:grid-cols-2 sm:items-end">
               <div className="space-y-1.5">
                 <label htmlFor="ui-pubdate" className={labelClass}>
-                  Publication date <span className="font-normal text-muted-foreground/80">(UI only)</span>
+                  Publication date <span className="font-normal text-muted-foreground/80">(not persisted)</span>
                 </label>
                 <Input
                   id="ui-pubdate"
@@ -547,7 +543,7 @@ export function UploadIngestionView() {
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="ui-url-desc" className={labelClass}>
-                    Reference note <span className="font-normal text-muted-foreground/80">(UI only)</span>
+                    Reference note <span className="font-normal text-muted-foreground/80">(not persisted)</span>
                   </label>
                   <textarea
                     id="ui-url-desc"
@@ -626,7 +622,7 @@ export function UploadIngestionView() {
                 <div className="min-w-0 space-y-1">
                   <CardTitle className="text-lg font-semibold tracking-tight">Governance notes</CardTitle>
                   <CardDescription className="text-sm leading-relaxed">
-                    Optional instructions for reviewers (UI only — not sent to POST /ingestion).
+                    Optional instructions for reviewers (not sent to the backend).
                   </CardDescription>
                 </div>
               </div>
@@ -673,8 +669,15 @@ export function UploadIngestionView() {
 
         <div className="flex flex-col gap-3 border-t border-border pt-2 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Submits to <span className="font-mono text-[11px]">POST /ingestion</span> (Next rewrite → backend). Refresh the
-            job list after submit to reflect real backend status.
+            Requests use the real backend API at{" "}
+            <span className="font-mono text-[11px]">
+              {(process.env.NEXT_PUBLIC_BACKEND_URL?.trim() || "http://localhost:3001") + "/ingestion"}
+            </span>{" "}
+            and{" "}
+            <span className="font-mono text-[11px]">
+              {(process.env.NEXT_PUBLIC_BACKEND_URL?.trim() || "http://localhost:3001") + "/ingestion-jobs"}
+            </span>
+            . Refresh jobs after submit.
           </p>
           <Button type="button" className="w-full sm:w-auto" onClick={handleSubmit} disabled={submitLoading}>
             {submitLoading ? "Submitting…" : "Submit ingestion"}

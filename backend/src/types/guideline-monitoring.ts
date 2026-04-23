@@ -1,0 +1,46 @@
+export type GuidelineMonitoredSourceRow = {
+  id: string;
+  source_name: string;
+  organization: string;
+  source_url: string;
+  specialty_tags: unknown;
+  refresh_schedule: string;
+  timezone: string;
+  auto_ingest_on_change: boolean;
+  active: boolean;
+  last_checked_at: string | null;
+  next_refresh_at: string | null;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GuidelineUpdateRecordRow = {
+  id: string;
+  monitored_source_id: string | null;
+  title: string;
+  organization: string;
+  source_url: string;
+  specialty_tags: unknown;
+  change_type: string;
+  severity: string;
+  status: string;
+  effective_date: string | null;
+  detected_at: string;
+  summary: string;
+  old_recommendation_summary: string;
+  new_recommendation_summary: string;
+  show_dual_knowledge_until: string | null;
+  recent_update_active: boolean;
+  impacted_topics: unknown;
+  impacted_mcqs: unknown;
+  impacted_explanations: unknown;
+  impacted_courses: unknown;
+  reviewer_notes: string;
+  review_owner: string | null;
+  auto_ingest_on_change: boolean;
+  ingested_to_knowledge_base: boolean;
+  ai_dual_guidance_topics: unknown;
+  created_at: string;
+  updated_at: string;
+};

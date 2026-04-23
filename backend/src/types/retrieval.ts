@@ -47,6 +47,13 @@ export type RetrieveContextSummary = {
   metadata_filters_applied: string[];
   metadata_widened: boolean;
   top_similarity: number | null;
+  query_variants_used?: string[];
+  acronym_expansion_applied?: boolean;
+  keyword_query?: string | null;
+  supporting_chunks_above_floor?: number;
+  top_source_support_count?: number;
+  top_source_authority?: string | null;
+  top_combined_score?: number | null;
 };
 
 export type RetrieveContextResult = {

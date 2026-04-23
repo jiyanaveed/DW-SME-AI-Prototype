@@ -15,12 +15,22 @@ import { AUTHORITY_LEVELS_DESC } from "../types/governance";
 import type { QueryLogStatus } from "../types/logging";
 
 export const queryRouter = Router();
-const LLM_REFUSAL_SIMILARITY_THRESHOLD = 0.72;
+const LLM_REFUSAL_SIMILARITY_THRESHOLD = 0.58;
 const MODERATE_RELEVANCE_SIMILARITY_THRESHOLD = 0.8;
 const LOW_CONFIDENCE_REFUSAL_ANSWER =
   "I don't have a verified source in the knowledge base to answer this question confidently. Please consult a qualified medical reference.";
 const MODERATE_RELEVANCE_NOTE =
-  " — Note: Retrieved sources have moderate relevance. Please verify independently.";
+  " — Retrieved evidence is moderately relevant; verify with the cited source text.";
+
+function likelyCurrentEventsQuery(queryText: string): boolean {
+  const q = queryText.toLowerCase();
+  return /(latest|this week|newest|updated?|current|2026|2027|breaking|recent)/.test(q);
+}
+
+function isAllToken(value: string): boolean {
+  const t = value.trim().toLowerCase();
+  return t === "all" || t === "any" || t === "*";
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -47,16 +57,26 @@ function parseMetadataFilters(raw: unknown): { ok: true; value: RetrievalMetadat
   const f: RetrievalMetadataFilters = {};
 
   if (o.source_type !== undefined) {
-    if (typeof o.source_type !== "string" || !["pdf", "url", "text"].includes(o.source_type)) {
+    if (typeof o.source_type !== "string") {
       return { ok: false, message: "metadata_filters.source_type must be one of: pdf, url, text" };
     }
-    f.source_type = o.source_type as "pdf" | "url" | "text";
+    if (!isAllToken(o.source_type)) {
+      if (!["pdf", "url", "text"].includes(o.source_type)) {
+        return { ok: false, message: "metadata_filters.source_type must be one of: pdf, url, text" };
+      }
+      f.source_type = o.source_type as "pdf" | "url" | "text";
+    }
   }
   if (o.authority_level !== undefined) {
-    if (typeof o.authority_level !== "string" || !(AUTHORITY_LEVELS_DESC as readonly string[]).includes(o.authority_level)) {
+    if (typeof o.authority_level !== "string") {
       return { ok: false, message: `metadata_filters.authority_level must be one of: ${AUTHORITY_LEVELS_DESC.join(", ")}` };
     }
-    f.authority_level = o.authority_level as (typeof AUTHORITY_LEVELS_DESC)[number];
+    if (!isAllToken(o.authority_level)) {
+      if (!(AUTHORITY_LEVELS_DESC as readonly string[]).includes(o.authority_level)) {
+        return { ok: false, message: `metadata_filters.authority_level must be one of: ${AUTHORITY_LEVELS_DESC.join(", ")}` };
+      }
+      f.authority_level = o.authority_level as (typeof AUTHORITY_LEVELS_DESC)[number];
+    }
   }
   if (o.source_domain !== undefined) {
     if (typeof o.source_domain !== "string" || !o.source_domain.trim()) {
@@ -95,7 +115,10 @@ function parseMetadataFilters(raw: unknown): { ok: true; value: RetrievalMetadat
     if (!Array.isArray(o.tags_any) || o.tags_any.some((x) => typeof x !== "string" || !x.trim())) {
       return { ok: false, message: "metadata_filters.tags_any must be an array of non-empty strings" };
     }
-    f.tags_any = o.tags_any.map((x) => x.trim());
+    const tags = o.tags_any.map((x) => x.trim()).filter((x) => !isAllToken(x));
+    if (tags.length > 0) {
+      f.tags_any = tags;
+    }
   }
   if (o.ingested_after !== undefined) {
     if (typeof o.ingested_after !== "string" || !isIsoDateString(o.ingested_after)) {
@@ -150,7 +173,10 @@ function parseBody(body: unknown): { ok: true; data: ParsedBody } | { ok: false;
     if (typeof b.category !== "string" || !b.category.trim()) {
       return { ok: false, message: "category must be a non-empty string when provided" };
     }
-    data.category = b.category.trim();
+    const category = b.category.trim();
+    if (!isAllToken(category)) {
+      data.category = category;
+    }
   }
 
   if (b.minimum_authority !== undefined) {
@@ -158,13 +184,16 @@ function parseBody(body: unknown): { ok: true; data: ParsedBody } | { ok: false;
       return { ok: false, message: "minimum_authority must be a non-empty string when provided" };
     }
     const ma = b.minimum_authority.trim();
-    if (!(AUTHORITY_LEVELS_DESC as readonly string[]).includes(ma)) {
+    if (isAllToken(ma)) {
+      // no-op: "all" means no minimum authority filter
+    } else if (!(AUTHORITY_LEVELS_DESC as readonly string[]).includes(ma)) {
       return {
         ok: false,
         message: `minimum_authority must be one of: ${AUTHORITY_LEVELS_DESC.join(", ")}`,
       };
+    } else {
+      data.minimum_authority = ma;
     }
-    data.minimum_authority = ma;
   }
 
   if (b.limit !== undefined) {
@@ -222,6 +251,14 @@ queryRouter.post("/", async (req, res, next) => {
   }
   const { data } = parsed;
   const filters = filtersForQuery(data);
+  console.info("[query] payload_normalized", {
+    query_text: data.query_text,
+    category: data.category ?? null,
+    minimum_authority: data.minimum_authority ?? null,
+    limit: data.limit ?? null,
+    metadata_filters: data.metadata_filters ?? null,
+    strict_metadata: data.strict_metadata ?? false,
+  });
 
   let queryRow;
   try {
@@ -242,13 +279,40 @@ queryRouter.post("/", async (req, res, next) => {
     });
     const chunks = retrieval.chunks;
     const topSimilarity = retrieval.summary.top_similarity;
+    const refusalThreshold = LLM_REFUSAL_SIMILARITY_THRESHOLD;
+    const topSourceAuthority = retrieval.summary.top_source_authority ?? "";
+    const topSourceSupportCount = retrieval.summary.top_source_support_count ?? 0;
+    const supportingChunks = retrieval.summary.supporting_chunks_above_floor ?? 0;
+    const borderlineBand = 0.03;
+    const borderlineRescue =
+      typeof topSimilarity === "number" &&
+      Number.isFinite(topSimilarity) &&
+      topSimilarity < refusalThreshold &&
+      topSimilarity >= refusalThreshold - borderlineBand &&
+      topSourceSupportCount >= 2 &&
+      supportingChunks >= 2 &&
+      (topSourceAuthority === "Highest" || topSourceAuthority === "High");
     const shouldRefuse =
       typeof topSimilarity === "number" &&
       Number.isFinite(topSimilarity) &&
-      topSimilarity < LLM_REFUSAL_SIMILARITY_THRESHOLD;
+      topSimilarity < refusalThreshold &&
+      !borderlineRescue;
+    const refusalReason = shouldRefuse
+      ? `top_similarity ${topSimilarity.toFixed(6)} below threshold ${refusalThreshold.toFixed(3)}`
+      : borderlineRescue
+        ? `borderline top_similarity ${topSimilarity?.toFixed(6)} rescued by multi-chunk high-authority agreement`
+      : typeof topSimilarity === "number" && Number.isFinite(topSimilarity)
+        ? `top_similarity ${topSimilarity.toFixed(6)} >= threshold ${refusalThreshold.toFixed(3)}`
+        : "top_similarity unavailable; refusal gate not triggered";
     console.info("[query:confidence-gate]", {
+      threshold: refusalThreshold,
       top_similarity: topSimilarity,
+      top_source_authority: topSourceAuthority || null,
+      top_source_support_count: topSourceSupportCount,
+      supporting_chunks_above_floor: supportingChunks,
+      borderline_rescue: borderlineRescue,
       refused: shouldRefuse,
+      reason: refusalReason,
     });
 
     if (shouldRefuse) {
@@ -282,10 +346,15 @@ queryRouter.post("/", async (req, res, next) => {
       Number.isFinite(topSimilarity) &&
       topSimilarity >= LLM_REFUSAL_SIMILARITY_THRESHOLD &&
       topSimilarity < MODERATE_RELEVANCE_SIMILARITY_THRESHOLD;
+    const addModerateNote =
+      moderateConfidence &&
+      supportingChunks < 2 &&
+      !likelyCurrentEventsQuery(data.query_text) &&
+      !/^insufficient context/i.test(baseResult.answer);
     const result = moderateConfidence
       ? {
           ...baseResult,
-          answer: `${baseResult.answer}${MODERATE_RELEVANCE_NOTE}`,
+          answer: addModerateNote ? `${baseResult.answer}${MODERATE_RELEVANCE_NOTE}` : baseResult.answer,
         }
       : baseResult;
 
@@ -313,6 +382,13 @@ queryRouter.post("/", async (req, res, next) => {
         metadata_widened: retrieval.summary.metadata_widened,
         candidate_limit: retrieval.summary.candidate_limit,
         top_similarity: retrieval.summary.top_similarity,
+        query_variants_used: retrieval.summary.query_variants_used,
+        acronym_expansion_applied: retrieval.summary.acronym_expansion_applied,
+        keyword_query: retrieval.summary.keyword_query,
+        supporting_chunks_above_floor: retrieval.summary.supporting_chunks_above_floor,
+        top_source_support_count: retrieval.summary.top_source_support_count,
+        top_source_authority: retrieval.summary.top_source_authority,
+        top_combined_score: retrieval.summary.top_combined_score,
       },
     });
   } catch (e) {

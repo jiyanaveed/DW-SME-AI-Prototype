@@ -35,9 +35,17 @@ export const mockFilterOptions = {
 
 export type GovernedCitation = {
   id: string;
+  /** Short line or excerpt for the citation row. */
   text: string;
   /** Used to filter citations when a tier is disabled in governance. */
   tier: SourceCategory;
+  /** Display name from source registry / backend. */
+  sourceName?: string;
+  /** Raw authority label from backend (e.g. Highest, High). */
+  authorityLevel?: string;
+  /** Human-readable page or range, e.g. "p. 12" or "pp. 12–14". */
+  pageLabel?: string;
+  sectionTitle?: string;
 };
 
 export type RetrievalSummaryPanel = {
